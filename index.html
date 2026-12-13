@@ -1,5 +1,7 @@
 <!DOCTYPE html>
-<!-- Winder Control app v4.2 (8 Dec 2026): "Both" means the winder reverses every 5 turns (needs sketch v2.2); direction and turns
+<!-- Winder Control app v4.3 (13 Dec 2026): per watch "Restart", "Forget WiFi" and "Flip motor direction" (needs sketch v2.3
+     and supabase_v4_3_commands.sql).
+     v4.2 (8 Dec 2026): "Both" means the winder reverses every 5 turns (needs sketch v2.2); direction and turns
      changes reach a winder that is already turning straight away.
      v4.1 (29 Nov 2026): schedules set by NUMBER OF TURNS (turns each time + repeat), with turns-per-day
      and run-time worked out for you; "Run now" turns the set number of turns. Needs supabase_v4_1_turns.sql and sketch v2.1.
@@ -231,6 +233,11 @@
   .send-btn{display:block;text-align:center;text-decoration:none;margin-top:14px;padding:14px;border-radius:14px;background:linear-gradient(135deg, #3b82f6, #2563eb);color:#fff;font-weight:800;font-size:14px;}
   .ov-sched-line{font-family:'IBM Plex Mono',monospace;font-size:10.5px;color:var(--ink-dim);margin-top:7px;}
   .calc-note{font-size:12.5px;line-height:1.55;color:var(--ink);background:var(--panel-2);border-radius:12px;padding:10px 12px;margin-top:6px;}
+  .winder-tools{margin-top:16px;padding-top:14px;border-top:1px solid var(--line-soft);}
+  .tools-title{font-size:11px;color:var(--ink-dim);text-transform:uppercase;letter-spacing:0.4px;font-weight:600;margin-bottom:8px;}
+  .tools-row{display:flex;gap:8px;flex-wrap:wrap;}
+  .tools-row .ghost-btn{flex:1;min-width:110px;padding:11px 10px;}
+  .ghost-btn:disabled{opacity:.45;cursor:default;}
   .pulse.blue{background:var(--blue);box-shadow:0 0 0 0 rgba(59,130,246,.6);}
   @media (max-width: 640px){
     .section, .setup-card{margin-left:0;margin-right:0;max-width:100%;}
@@ -609,6 +616,11 @@ function maybeRenderOverview(){
 }
 
 function checkPendingCommands(){
+  const before = Object.keys(pendingCmd).length;
+  checkPendingCommandsInner();
+  if(Object.keys(pendingCmd).length !== before && currentTab === 'schedule' && scheduleMode !== 'form' && selectedMotorId !== 'new') renderSchedule();
+}
+function checkPendingCommandsInner(){
   for(const id of Object.keys(pendingCmd)){
     const p = pendingCmd[id];
     const m = allMotors.find(x => String(x.id) === String(id));
@@ -617,7 +629,9 @@ function checkPendingCommands(){
     const done = taken && (p.cmd === 'stop' ? !m.running : true);
     if(done){
       delete pendingCmd[id];
-      showToast('"' + m.name + '" ' + (p.cmd === 'run' ? 'started' : 'stopped'), 'success');
+      const said = { run: 'started', stop: 'stopped', restart: 'is restarting', forget_wifi: 'forgot its WiFi \u2014 set it up again below' };
+      showToast('"' + m.name + '" ' + (said[p.cmd] || 'done'), 'success');
+      if(p.cmd === 'forget_wifi') startAddWatch(m.id);
     } else if(Date.now() - p.at > 25000){
       delete pendingCmd[id];
       showToast('"' + m.name + '" did not respond — check that its winder is online', 'error');
@@ -733,9 +747,53 @@ function renderMotorPicker(){
   picker.appendChild(addChip);
 }
 
+function fwAtLeast(m, want){
+  const a = String(m.firmware || '0').split('.').map(Number), b = String(want).split('.').map(Number);
+  for(let i = 0; i < 3; i++){ const x = a[i] || 0, y = b[i] || 0; if(x !== y) return x > y; }
+  return true;
+}
+
 function watchButtons(m){
-  return `<button class="ghost-btn" style="width:100%;margin-top:14px;padding:11px" onclick="startAddWatch(${m.id})">Set up winder / change WiFi</button>
-          <button class="remove-watch-btn" onclick="removeWatch(${m.id})">Remove watch</button>`;
+  const ok = m.device_id && fwAtLeast(m, '2.3');
+  const pc = pendingCmd[m.id];
+  const busy = pc && (pc.cmd === 'restart' || pc.cmd === 'forget_wifi');
+  return `<div class="winder-tools">
+      <div class="tools-title">Winder</div>
+      <div class="tools-row">
+        <button class="ghost-btn" ${ok && !busy ? '' : 'disabled'} onclick="winderCommand(${m.id}, 'restart')">${busy && pc.cmd === 'restart' ? 'Restarting\u2026' : 'Restart'}</button>
+        <button class="ghost-btn" ${ok && !busy ? '' : 'disabled'} onclick="winderCommand(${m.id}, 'forget_wifi')">${busy && pc.cmd === 'forget_wifi' ? 'Forgetting\u2026' : 'Forget WiFi'}</button>
+        <button class="ghost-btn" ${ok ? '' : 'disabled'} onclick="toggleInvert(${m.id})">Flip motor direction</button>
+      </div>
+      <div class="hint" style="margin-top:8px">Motor direction: <b>${m.invert_direction ? 'flipped' : 'normal'}</b>${m.device_id && !fwAtLeast(m, '2.3') ? ' \u00B7 these buttons need sketch v2.3 on this winder (it has ' + escapeHtml(m.firmware || '?') + ')' : ''}${!m.device_id ? ' \u00B7 no winder set up yet' : ''}</div>
+    </div>
+    <button class="ghost-btn" style="width:100%;margin-top:14px;padding:11px" onclick="startAddWatch(${m.id})">Set up winder / change WiFi</button>
+    <button class="remove-watch-btn" onclick="removeWatch(${m.id})">Remove watch</button>`;
+}
+
+async function winderCommand(id, cmd){
+  const m = motors.find(x => x.id === id);
+  if(!m) return;
+  const ask = cmd === 'restart'
+    ? 'Restart the winder for "' + m.name + '"? It stops turning and is back online in about 20 seconds.'
+    : 'Make the winder for "' + m.name + '" forget its WiFi name and password?\n\nIt goes offline and starts its setup hotspot (Winder-XXXX). You then set it up again with a new setup code \u2014 its watch, schedule and settings are kept.';
+  if(!confirm(ask)) return;
+  if(!isOnline(m)){ showToast('"' + m.name + '" is offline \u2014 it can only do this while online', 'error'); return; }
+  const { error } = await sb.from('winder_motors').update({ manual_command: cmd }).eq('id', id);
+  if(error){ showToast('Could not send: ' + error.message, 'error'); return; }
+  pendingCmd[id] = { cmd, at: Date.now() };
+  renderSchedule(); startBurst(30);
+  showToast('Sent \u2014 waiting for the winder\u2026', 'success');
+}
+
+async function toggleInvert(id){
+  const m = motors.find(x => x.id === id);
+  if(!m) return;
+  const v = !m.invert_direction;
+  const { error } = await sb.from('winder_motors').update({ invert_direction: v }).eq('id', id);
+  if(error){ showToast('Could not change: ' + error.message, 'error'); return; }
+  m.invert_direction = v;
+  renderSchedule(); startBurst(20);
+  showToast('Motor direction ' + (v ? 'flipped' : 'back to normal') + ' for "' + m.name + '"', 'success');
 }
 
 function renderNoSchedule(m){
