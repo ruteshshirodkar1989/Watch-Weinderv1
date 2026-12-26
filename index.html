@@ -1,5 +1,7 @@
 <!DOCTYPE html>
-<!-- Winder app v4.6 (14 Dec 2026): installable as an app (Chrome "Install app" / "Add to Home screen"):
+<!-- Winder app v4.7 (26 Dec 2026): "Transfer watch" - move a watch and its winder to another user (owner or admin);
+     the winder keeps working with its current WiFi. Needs supabase_v4_7_transfer.sql.
+     v4.6 (14 Dec 2026): installable as an app (Chrome "Install app" / "Add to Home screen"):
      needs manifest.webmanifest, sw.js and the icons folder next to this file - upload the whole winder_app_v4_6 folder.
      v4.5 (13 Dec 2026): "Forgot password?" on the login screen (email link -> set a new password), and
      Admin -> Users -> "Set password" so the admin can give anyone a temporary password. Needs supabase_v4_5_passwords.sql.
@@ -249,6 +251,7 @@
   .send-btn{display:block;text-align:center;text-decoration:none;margin-top:14px;padding:14px;border-radius:14px;background:linear-gradient(135deg, #3b82f6, #2563eb);color:#fff;font-weight:800;font-size:14px;}
   .ov-sched-line{font-family:'IBM Plex Mono',monospace;font-size:10.5px;color:var(--ink-dim);margin-top:7px;}
   .calc-note{font-size:12.5px;line-height:1.55;color:var(--ink);background:var(--panel-2);border-radius:12px;padding:10px 12px;margin-top:6px;}
+  .transfer-box{margin-top:10px;padding:14px;border:1px solid var(--line-soft);border-radius:14px;background:var(--panel-2);}
   .winder-tools{margin-top:16px;padding-top:14px;border-top:1px solid var(--line-soft);}
   .tools-title{font-size:11px;color:var(--ink-dim);text-transform:uppercase;letter-spacing:0.4px;font-weight:600;margin-bottom:8px;}
   .tools-row{display:flex;gap:8px;flex-wrap:wrap;}
@@ -838,7 +841,58 @@ function watchButtons(m){
       <div class="hint" style="margin-top:8px">Motor direction: <b>${m.invert_direction ? 'flipped' : 'normal'}</b>${m.device_id && !fwAtLeast(m, '2.3') ? ' \u00B7 these buttons need sketch v2.3 on this winder (it has ' + escapeHtml(m.firmware || '?') + ')' : ''}${!m.device_id ? ' \u00B7 no winder set up yet' : ''}</div>
     </div>
     <button class="ghost-btn" style="width:100%;margin-top:14px;padding:11px" onclick="startAddWatch(${m.id})">Set up winder / change WiFi</button>
+    <div id="transfer-${m.id}">
+      <button class="ghost-btn" style="width:100%;margin-top:10px;padding:11px" onclick="openTransfer(${m.id})">Transfer to another user\u2026</button>
+    </div>
     <button class="remove-watch-btn" onclick="removeWatch(${m.id})">Remove watch</button>`;
+}
+
+// ---------- Transfer a watch to another user ----------
+function openTransfer(id){
+  const m = motors.find(x => x.id === id);
+  const host = document.getElementById('transfer-' + id);
+  if(!m || !host) return;
+  const others = isAdmin ? users.filter(u => u.active && u.id !== m.owner) : [];
+  host.innerHTML = `
+    <div class="transfer-box">
+      <div class="tools-title">Transfer \u201c${escapeHtml(m.name)}\u201d</div>
+      <div class="hint" style="margin-bottom:10px">The new owner gets this watch, its schedule and its winder. The winder keeps its WiFi and carries on working.${m.owner === me.id ? ' It will leave your list.' : ''}</div>
+      ${others.length
+        ? `<select id="tr-to-${id}" class="mini-select" style="width:100%;padding:11px;font-size:15px">
+             <option value="">Choose a user\u2026</option>
+             ${others.map(u => `<option value="${escapeHtml(u.email)}">${escapeHtml(u.email)}${u.role === 'admin' ? ' (admin)' : ''}</option>`).join('')}
+           </select>`
+        : `<input id="tr-to-${id}" type="email" placeholder="their@email.com" autocapitalize="off"
+             style="width:100%;background:var(--panel-2);border:1px solid var(--line-soft);color:var(--ink);padding:11px 12px;border-radius:12px;font-size:15px" />`}
+      <div class="tools-row" style="margin-top:10px">
+        <button class="ghost-btn" onclick="renderSchedule()">Cancel</button>
+        <button class="primary-btn" style="flex:1;padding:11px" onclick="doTransfer(${id})">Transfer</button>
+      </div>
+    </div>`;
+}
+
+async function doTransfer(id){
+  const m = motors.find(x => x.id === id);
+  const el = document.getElementById('tr-to-' + id);
+  const email = (el && el.value || '').trim().toLowerCase();
+  if(!m) return;
+  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)){ showToast('Choose or type the new owner\u2019s email', 'error'); return; }
+  if(!confirm('Transfer \u201c' + m.name + '\u201d to ' + email + '?\n\nThey get the watch, its schedule and its winder.' + (isAdmin ? '' : ' You can\u2019t undo this yourself.'))) return;
+  const { data, error } = await sb.rpc('transfer_watch', { p_motor_id: id, p_to_email: email });
+  if(error){
+    const t = error.message || '';
+    showToast(/NO_SUCH_USER/.test(t) ? 'No account with that email \u2014 they must sign up first'
+            : /USER_DISABLED/.test(t) ? 'That account is disabled'
+            : /ALREADY_OWNER/.test(t) ? 'They already own this watch'
+            : /NOT_YOUR_WATCH/.test(t) ? 'Only the owner or an admin can transfer this watch'
+            : 'Could not transfer: ' + t, 'error');
+    return;
+  }
+  if(isAdmin) await loadAdminData();
+  await refreshMotors();
+  if(!motors.find(x => x.id === id)) selectedMotorId = motors.length ? motors[0].id : null;
+  renderSchedule(); renderOverview();
+  showToast('\u201c' + m.name + '\u201d now belongs to ' + (data || email), 'success');
 }
 
 async function winderCommand(id, cmd){

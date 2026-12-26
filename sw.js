@@ -1,6 +1,6 @@
-// Winder app service worker (app v4.6): makes the app installable and lets it open without a connection.
+// Winder app service worker (app v4.7): makes the app installable and lets it open without a connection.
 // Live data (Supabase) always comes from the network; only the app's own files are kept for offline start.
-const CACHE = 'winder-v4.6';
+const CACHE = 'winder-v4.7';
 const FILES = ['./', './index.html', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', e => {
